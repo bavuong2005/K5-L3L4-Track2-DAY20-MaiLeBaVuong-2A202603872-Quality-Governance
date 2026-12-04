@@ -1,10 +1,10 @@
 import argparse
+import json
 import os
 import sys
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
-import json
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -21,7 +21,30 @@ def replay(events, url, out):
 
     Khi bị kẹt, xem docs/PSEUDOCODE.md và Ch7 s75–s82.
     """
-    raise NotImplementedError("TODO S4: replay")
+    records = read_jsonl(Path(events))
+    statuses: list[int] = []
+
+    for event in records:
+        validate(event)
+        req = Request(
+            url,
+            data=canonical(event).encode("utf-8"),
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        with urlopen(req, timeout=10) as resp:
+            status = resp.status
+        if status not in (200, 201):
+            raise RuntimeError(f"Marquez trả mã HTTP không hợp lệ: {status}")
+        statuses.append(status)
+
+    parsed = urlsplit(url)
+    jobs_url = f"{parsed.scheme}://{parsed.netloc}/api/v1/namespaces/{quote(NAMESPACE, safe='')}/jobs"
+    with urlopen(Request(jobs_url, method="GET"), timeout=10) as resp:
+        jobs_payload = json.loads(resp.read().decode("utf-8"))
+
+    write_json(Path(out), {"statuses": statuses, "jobs": jobs_payload.get("jobs", [])})
+    return statuses
 
 
 if __name__ == "__main__":

@@ -1,0 +1,45 @@
+# Báo cáo công bố orders
+
+Trả lời năm câu R7 bằng kết quả của chính lần chạy đã nộp. Mỗi câu 3–6 câu văn, toàn báo cáo tối đa 2 trang. Nêu số đo hoặc ID, đường dẫn và cơ chế tạo kết quả.
+
+Giữ các tiêu đề và viết câu trả lời ngay dưới dòng nguồn số liệu.
+
+## R1 · Chất lượng và đối soát
+
+Trên dữ liệu tích hợp, từng chiều có bao nhiêu đơn vị lỗi và action nào được áp dụng? Rule nào dùng `WARN` thay cho `HOLD`, và điều gì xảy ra nếu đổi mức? Vì sao Gold so theo nhóm? Dẫn chênh lệch O-1042.
+
+Nguồn số liệu: `results/quality.json` (khóa `integration`), `results/integration.json`, `results/gate.json` (`hold.order_diffs`).
+
+Trên dữ liệu tích hợp (`results/quality.json` khóa `integration`, `results/integration.json`), sáu chiều chất lượng ghi nhận Q01 (accuracy) lỗi `32/4054` (`FAIL`, `HOLD`), Q02 (consistency) lỗi `8/2000` (`FAIL`, `HOLD`), Q03 (completeness) lỗi `9/4252` (`FAIL`, `QUARANTINE`), Q04 (validity) lỗi `27/4252` (`FAIL`, `QUARANTINE`), Q05 (uniqueness) lỗi `162/4090` (`FAIL`, `WARN`) và Q06 (timeliness) có `60/4252` bản ghi trễ (đạt `98,59% >= 95%`, `PASS`, kèm `late_receipt_notice = WARN`). Hai rule áp dụng `WARN` thay cho `HOLD` là Q05 (trùng khóa nguồn) và Q06 (độ trễ khi tỷ lệ đạt dưới 95%). Trong hệ thống truyền tin `at-least-once`, các bản ghi lặp replay (Q05) đã được bước dedup ở tầng Silver xử lý triệt để còn sự kiện đến trễ nhẹ (Q06) không làm sai lệch số liệu tài chính; nếu đổi sang `HOLD` sẽ liên tục gây chặn công bố giả (false hold). Tầng Gold bắt buộc đối soát theo nhóm `(cutoff_utc, order_date_utc, region, currency)` thay vì chỉ tổng toàn lô vì sai lệch dương và âm giữa các nhóm khác nhau có thể tự triệt tiêu, che giấu lỗi phân bổ doanh thu. Cụ thể tại `results/gate.json` (`hold.order_diffs` và `hold.group_diffs`), đơn `O-1042` có `240.000 VND` ở Silver nhưng bị cộng lặp thành `480.000 VND` ở ứng viên Gold ngây thơ, làm lệch nhóm `NORTH/VND/2026-12-03` (`460.000 VND`/2 hàng so với `700.000 VND`/3 hàng), buộc cổng trả `HOLD` và giữ nguyên con trỏ `gold-prev`.
+
+## R2 · Nguồn đối chứng
+
+Chỉ ra một đơn cụ thể bị Q01 bắt nhưng qua Q04. Vì sao validity chưa đủ để bảo đảm accuracy và hệ thật cần nguồn đối chứng gì?
+
+Nguồn số liệu: `results/quarantine.jsonl` (dòng `rule_id` = `Q01`), `data/integration/order_events.jsonl` (đọc dòng theo `raw_ref`), `data/integration/payments_ledger.csv`.
+
+Đơn cụ thể bị Q01 bắt nhưng vẫn vượt qua Q04 là `O-00141` với `source_seq = 2` và `ingest_id = orders:0:816`, được ghi nhận tại `results/quarantine.jsonl#L73` (`rule_id = Q01`, `code = ACCURACY_MISMATCH`, `raw_ref = order_events.jsonl#L817`). Tại `data/integration/order_events.jsonl#L817`, sự kiện mang `amount_vnd = 261500` (số nguyên không âm) và `status = "paid"` (thuộc miền giá trị hợp lệ) nên thỏa mãn hoàn toàn các kiểm tra hình thức của Q04. Tuy nhiên, đối chiếu `data/integration/payments_ledger.csv#L291` cho thấy sổ cái thanh toán chỉ ghi nhận `O-00141,2,261000`, tức bản ghi sự kiện bị lệch `500 VND` so với thực tế. Về cơ chế, validity (Q04) chỉ kiểm tra cấu trúc, kiểu dữ liệu và miền giá trị nội tại trên từng dòng nên không thể phát hiện một giá trị hợp lệ về hình thức nhưng sai lệch về bản chất nghiệp vụ. Do đó, hệ thống sản xuất thực tế cần các nguồn đối chứng độc lập như sổ cái thanh toán (payment ledger), báo cáo đối soát cổng thanh toán/ngân hàng và bản chụp trạng thái từ hệ thống quản lý đơn hàng gốc (OMS).
+
+## R3 · Hợp đồng và RACI
+
+Giải thích ba kết quả bằng reason trong JUnit. Đề xuất version, thời gian giữ song song hai cột và người duyệt khi đổi `status` sang `order_status`. Ghi một dòng RACI từ ownership, có đúng một A. Nếu làm S2, đối chiếu với datacontract-cli.
+
+Nguồn số liệu: `results/ci/results.xml`, `results/ci/summary.json`, `contracts/ownership.yaml`.
+
+Theo `results/ci/summary.json` và `results/ci/results.xml`, ba ca kiểm tra cho kết quả: `minor_rename` bị `BLOCK` với lý do `BREAKING_REQUIRES_MAJOR` (đổi tên `status` sang `order_status` tạo hai thay đổi `BREAKING` là `REMOVE` và `ADD` cột bắt buộc nhưng chỉ tăng minor), `major_unapproved` bị `BLOCK` với `MISSING_CONSUMER_APPROVAL` (tăng major nhưng thiếu phê duyệt consumer khớp `to_version` và mã băm SHA-256 trong registry nhánh `base`), còn `major_approved` đạt `PASS` với `MIGRATION_VERIFIED` (đủ phê duyệt gắn digest, khớp migration và vượt qua kiểm tra fixture). Cơ chế kiểm tra tuần tự giúp cổng CI chặn sớm và bỏ qua chạy fixture (`SKIPPED`) khi vi phạm phiên bản hoặc phê duyệt, ngăn thay đổi phá vỡ hợp đồng hợp nhất vào nhánh chính. Khi đổi `status` thành `order_status`, cần tăng phiên bản lên major `2.0.0`, giữ song song cả hai cột theo cơ chế ghi kép (dual-write / expand-contract) trong 30 ngày (hoặc 1–2 chu kỳ phát hành) để các hệ thống hạ nguồn kịp chuyển đổi, và lấy phê duyệt từ đủ ba consumer bắt buộc trong `contracts/ownership.yaml` là `revenue_dashboard`, `cancel_training_set` và `orders_agent`. Dòng RACI từ `contracts/ownership.yaml` bảo đảm đúng một vai trò A: `orders_owner (A)`, `orders_steward (R)`, `platform_custodian (R)`, `privacy_officer (C)`, cùng ba consumer `revenue_dashboard / cancel_training_set / orders_agent (C)`. Bài nộp chỉ triển khai phần core và chưa thực hiện phần mở rộng S2 nên không phát sinh bước đối chiếu với `datacontract-cli`.
+
+## R4 · Lineage và độ phủ
+
+Nêu run ID thật của `normalize_orders` và đường tới `serving.orders_agent/order_status`. Coverage 2/3 cho phép kết luận gì về view và cần sự kiện nào để xác nhận?
+
+Nguồn số liệu: `results/lineage/deck/events.jsonl`, `results/lineage/deck/impact.json`, `results/lineage/full/impact.json`.
+
+Trong `results/lineage/deck/events.jsonl`, `runId` thực tế của job `normalize_orders` là `7924f02e-8cad-5692-bb04-7b3993fccb16`. Đường lan truyền cấp cột tới view phục vụ đi qua chuỗi `source.orders/status → bronze.order_events/after.status → silver.orders/status → serving.orders_agent/order_status`. Tại `results/lineage/deck/impact.json`, độ phủ chỉ đạt `2/3` do thiếu cạnh quan sát `source.orders/status → bronze.order_events/after.status`, nên truy vết từ `source.orders/status` chỉ cho phép kết luận mức `POSSIBLE_IMPACT` đối với `serving.orders_agent/order_status` (trong khi truy vết từ `bronze.order_events/after.status` đã đạt `CONFIRMED_IMPACT`). Về cơ chế, bộ truy vết chỉ đưa cạnh thuộc các run có đủ cặp `START` và `COMPLETE` cùng `job` vào đồ thị xác nhận (`confirmed`), còn các đoạn đứt gãy phải dựa vào cạnh kỳ vọng để suy luận khả năng ảnh hưởng (`possible`). Để đạt độ phủ `3/3` như ghi nhận ở `results/lineage/full/impact.json` và xác nhận `CONFIRMED_IMPACT` từ nguồn tới view, hệ thống cần bổ sung cặp sự kiện `START` và `COMPLETE` kèm facet `columnLineage` của job `ingest_orders`.
+
+## R5 · Quyền đọc và lưu giữ
+
+Đối chiếu một allow và một deny theo request ID. Nêu một ca detector báo nhầm hoặc bỏ sót, hoặc ghi rõ kết quả quan sát nếu không có lỗi. Nhãn hợp đồng bảo vệ gì khi detector bỏ sót? Dựa trên Luật 91/2025/QH15 và Nghị định 356/2025/NĐ-CP, trường nào cần bảo vệ, view đáp ứng đến đâu và đề xuất giữ quarantine bao lâu? Dẫn điều khoản theo [LEGAL_NOTES](../docs/LEGAL_NOTES.md).
+
+Nguồn số liệu: `results/audit.jsonl`, `results/access.json`, `results/pii.json` (`errors`), `docs/LEGAL_NOTES.md`.
+
+Theo `results/audit.jsonl` và `results/access.json`, yêu cầu `req-01` (`agent_north`, `read`, `orders_agent`, `NORTH`) nhận quyết định `ALLOW` (`ALLOW_REGION`) với `1` lượt SQL và trả về `1` hàng (`O-1042`, `masked_email = "n***@orders.invalid"`, `delivery_note` đã che `[PHONE]`); trái lại, `req-03` (`agent_north` xin đọc vùng `SOUTH`) bị `DENY` (`REGION_DENIED`, tương tự `req-05` xin đọc trực tiếp `silver.orders` bị `RESOURCE_DENIED`) với `0` lượt SQL và `row_count = 0` nhờ PEP chặn ngay khi PDP từ chối. Trên tập kiểm thử công khai tại `results/pii.json`, detector đạt `tp = 78`, `fp = 0`, `fn = 0`, `precision = 1.0`, `recall = 1.0` và `errors = []`, tức không có ca báo nhầm hay bỏ sót nào được quan sát. Tuy vậy, do detector dựa trên regex dễ bỏ sót trường không theo khuôn như `full_name` hoặc chuỗi định danh viết sai chuẩn, nhãn `restricted` trong `contracts/customers.odcs.yaml` kết hợp với cơ chế giới hạn cột trên view `serving.orders_agent` đóng vai trò lớp bảo vệ tĩnh ở tầng schema và truy cập để chặn rò rỉ dữ liệu thô. Căn cứ `docs/LEGAL_NOTES.md` theo Luật 91/2025/QH15 (Điều 2 khoản 1 và 11; Điều 3 khoản 2–4; Điều 14 khoản 1 và 3) cùng Nghị định 356/2025/NĐ-CP (Điều 3 khoản 1, 7, 11; Điều 9 khoản 2 điểm b–c), các trường cần bảo vệ gồm `full_name`, `email`, `phone`, `national_id` và nguy cơ liên kết định danh qua `customer_id`. View `serving.orders_agent` đáp ứng tốt nguyên tắc tối thiểu hóa khi chỉ lộ cột cho phép, che email, redact ghi chú và lọc vùng theo danh tính trong registry, nhưng chưa đạt mức khử nhận dạng hoàn toàn theo Điều 2 khoản 11 vì `masked_email` và `order_id` vẫn có thể liên kết chéo với nguồn dữ liệu khác. Để bảo đảm lưu trữ đúng mục đích và xóa an toàn khi hoàn thành xử lý, đề xuất giới hạn thời hạn lưu dữ liệu `quarantine` tối đa `30 ngày` phục vụ đối soát và phát lại, xóa sớm ngay khi hoàn tất khắc phục và chỉ giữ lâu hơn khi có ghi nhận lý do cùng phê duyệt của người có thẩm quyền.

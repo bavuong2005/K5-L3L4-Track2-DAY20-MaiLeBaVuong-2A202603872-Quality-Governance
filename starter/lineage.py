@@ -34,7 +34,12 @@ def build_run_event(context: RunContext, event_type: str, inputs: list[DatasetRe
     if event_type not in {"START", "COMPLETE", "FAIL"}:
         raise ValueError("Loại sự kiện lineage chưa được hỗ trợ")
     sources = [dataset(ref) for ref in sorted(inputs)]
-    raise NotImplementedError("TODO CP4: build_run_event")
+    targets = (
+        [dataset(ref, column_lineage_facet(ref, column_edges)) for ref in sorted(outputs)]
+        if event_type == "COMPLETE"
+        else []
+    )
+    return to_wire(context, event_type, sources, targets)
 
 
 def trace_impact(events: list[dict], origin: ColumnRef, run_ids: set[str],
@@ -50,4 +55,56 @@ def trace_impact(events: list[dict], origin: ColumnRef, run_ids: set[str],
 
     Khi bị kẹt, xem docs/PSEUDOCODE.md và Ch5 s45–s58, Ch7 s75–s77 và s96.
     """
-    raise NotImplementedError("TODO CP4: trace_impact")
+    grouped: dict[str, list[dict]] = defaultdict(list)
+    for event in events:
+        rid = event.get("run", {}).get("runId")
+        if rid in run_ids:
+            grouped[rid].append(event)
+
+    observed: set[ColumnEdge] = set()
+    for run_events in grouped.values():
+        ordered = sorted(run_events, key=lambda e: e["eventTime"])
+        if len(ordered) != 2:
+            continue
+        start_ev, end_ev = ordered
+        if start_ev.get("eventType") != "START" or end_ev.get("eventType") != "COMPLETE":
+            continue
+        start_job = (start_ev["job"]["namespace"], start_ev["job"]["name"])
+        end_job = (end_ev["job"]["namespace"], end_ev["job"]["name"])
+        if start_job != end_job:
+            continue
+
+        for output in end_ev.get("outputs") or []:
+            out_ns = output["namespace"]
+            out_name = output["name"]
+            lineage_facet = (output.get("facets") or {}).get("columnLineage") or {}
+            fields = lineage_facet.get("fields") or {}
+            for out_field, field_spec in fields.items():
+                target = ColumnRef(out_ns, out_name, out_field)
+                for inp in field_spec.get("inputFields") or []:
+                    source = ColumnRef(inp["namespace"], inp["name"], inp["field"])
+                    observed.add(ColumnEdge(source=source, target=target))
+
+    coverage = f"{len(observed & expected_edges)}/{len(expected_edges)}"
+    confirmed = reachable(origin, observed)
+    possible = reachable(origin, observed | expected_edges)
+
+    impacts: dict[str, str] = {}
+    paths: dict[str, list[ColumnRef]] = {}
+    for col in sorted(possible):
+        if col == origin:
+            continue
+        key = f"{col.name}/{col.field}"
+        if col in confirmed:
+            impacts[key] = "CONFIRMED_IMPACT"
+            paths[key] = confirmed[col]
+        else:
+            impacts[key] = "POSSIBLE_IMPACT"
+            paths[key] = possible[col]
+
+    return ImpactResult(
+        coverage=coverage,
+        observed_edges=sorted(observed),
+        impacts=impacts,
+        paths=paths,
+    )
